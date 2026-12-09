@@ -879,11 +879,11 @@
     var pointerX = 0, pointerY = 0, pushX = 0, pushY = 0, pushTarget = 0, pushLevel = 0, pushRadius = 120;
     var interval = 1000 / FPS_IDLE, cost = 0, slowFrames = 0, clock = 0;
     var fluidMode = finePointer.matches;
-    var FLUID_FPS = 36, FLUID_IDLE = 8, FLUID_FLOOR = 0.05, FLUID_STEP = 0.085, PRESSURE_PASSES = 12;
-    var INK_RADIUS = 40, INK_AMOUNT = 0.55, INK_CAP = 1.5, PUSH_FORCE = 0.4, VEL_CAP = 45;
-    var DENSITY_DECAY = 1.15, VEL_DECAY = 1.5;
-    var fu = null, fv = null, fu0 = null, fv0 = null, fd = null, fd0 = null, fp = null, fdiv = null;
-    var fluidAlive = 0, lastPX = 0, lastPY = 0, hasLast = false, splash = null;
+    var SIM = 12, FLUID_FPS = 40, FLUID_IDLE = 8, FLUID_FLOOR = 0.1, FLUID_STEP = 0.09, PRESSURE_PASSES = 14;
+    var STIR_RADIUS = 34, STIR_GRIP = 0.5, VEL_CAP = 60, VEL_DECAY = 1.7, DYE_RELAX = 0.75, SPEED_SCALE = 30, DYE_GAIN = 2.2;
+    var gw = 0, gh = 0;
+    var fu = null, fv = null, fu0 = null, fv0 = null, fp = null, fdiv = null, fdye = null, fdye0 = null, fdyeRest = null, fval = null;
+    var fluidAlive = 0, hasLast = false, lastPX = 0, lastPY = 0, lastPT = 0, pvx = 0, pvy = 0, splash = null, pathQ = [];
 
     function buildAtlas() {
       atlas = document.createElement('canvas');
@@ -921,9 +921,19 @@
       for (r = 0; r < rows; r++) cellY[r] = r * CELL_H + CELL_H / 2;
 
       if (fluidMode) {
-        var cells = cols * rows;
+        gw = Math.ceil(width / SIM) + 2;
+        gh = Math.ceil(height / SIM) + 2;
+        var cells = gw * gh;
         fu = new Float32Array(cells); fv = new Float32Array(cells); fu0 = new Float32Array(cells); fv0 = new Float32Array(cells);
-        fd = new Float32Array(cells); fd0 = new Float32Array(cells); fp = new Float32Array(cells); fdiv = new Float32Array(cells);
+        fp = new Float32Array(cells); fdiv = new Float32Array(cells); fval = new Float32Array(cells);
+        fdye = new Float32Array(cells); fdye0 = new Float32Array(cells); fdyeRest = new Float32Array(cells);
+        for (r = 0; r < gh; r++) {
+          for (c = 0; c < gw; c++) {
+            var rest = 0.5 + 0.5 * Math.sin(c * 0.34 + 1.6 * Math.sin(r * 0.21 + c * 0.05));
+            fdyeRest[r * gw + c] = rest;
+            fdye[r * gw + c] = rest;
+          }
+        }
         fluidAlive = 0;
       }
 
@@ -948,15 +958,15 @@
     }
 
     function advect(dst, src, dt) {
-      var maxX = cols - 1.001, maxY = rows - 1.001;
-      for (var j = 1; j < rows - 1; j++) {
-        for (var i = 1; i < cols - 1; i++) {
-          var idx = j * cols + i;
+      var maxX = gw - 1.001, maxY = gh - 1.001;
+      for (var j = 1; j < gh - 1; j++) {
+        for (var i = 1; i < gw - 1; i++) {
+          var idx = j * gw + i;
           var x = i - fu[idx] * dt, y = j - fv[idx] * dt;
           if (x < 0.5) x = 0.5; else if (x > maxX) x = maxX;
           if (y < 0.5) y = 0.5; else if (y > maxY) y = maxY;
           var i0 = x | 0, j0 = y | 0, sx = x - i0, sy = y - j0;
-          var a = j0 * cols + i0, b = a + cols;
+          var a = j0 * gw + i0, b = a + gw;
           dst[idx] = (1 - sy) * ((1 - sx) * src[a] + sx * src[a + 1]) + sy * ((1 - sx) * src[b] + sx * src[b + 1]);
         }
       }
@@ -964,100 +974,122 @@
 
     function project() {
       var i, j, idx, pass;
-      for (j = 1; j < rows - 1; j++) {
-        for (i = 1; i < cols - 1; i++) {
-          idx = j * cols + i;
-          fdiv[idx] = -0.5 * (fu[idx + 1] - fu[idx - 1] + fv[idx + cols] - fv[idx - cols]);
+      for (j = 1; j < gh - 1; j++) {
+        for (i = 1; i < gw - 1; i++) {
+          idx = j * gw + i;
+          fdiv[idx] = -0.5 * (fu[idx + 1] - fu[idx - 1] + fv[idx + gw] - fv[idx - gw]);
           fp[idx] = 0;
         }
       }
       for (pass = 0; pass < PRESSURE_PASSES; pass++) {
-        for (j = 1; j < rows - 1; j++) {
-          for (i = 1; i < cols - 1; i++) {
-            idx = j * cols + i;
-            fp[idx] = (fdiv[idx] + fp[idx - 1] + fp[idx + 1] + fp[idx - cols] + fp[idx + cols]) * 0.25;
+        for (j = 1; j < gh - 1; j++) {
+          for (i = 1; i < gw - 1; i++) {
+            idx = j * gw + i;
+            fp[idx] = (fdiv[idx] + fp[idx - 1] + fp[idx + 1] + fp[idx - gw] + fp[idx + gw]) * 0.25;
           }
         }
       }
-      for (j = 1; j < rows - 1; j++) {
-        for (i = 1; i < cols - 1; i++) {
-          idx = j * cols + i;
+      for (j = 1; j < gh - 1; j++) {
+        for (i = 1; i < gw - 1; i++) {
+          idx = j * gw + i;
           fu[idx] -= 0.5 * (fp[idx + 1] - fp[idx - 1]);
-          fv[idx] -= 0.5 * (fp[idx + cols] - fp[idx - cols]);
+          fv[idx] -= 0.5 * (fp[idx + gw] - fp[idx - gw]);
         }
       }
     }
 
-    function inject(x, y, vx, vy, amount, radius) {
-      var cx = x / CELL_W, cy = y / CELL_H;
-      var rc = radius / CELL_W + 1, rr = radius / CELL_H + 1;
-      var i0 = Math.max(1, Math.floor(cx - rc)), i1 = Math.min(cols - 2, Math.ceil(cx + rc));
-      var j0 = Math.max(1, Math.floor(cy - rr)), j1 = Math.min(rows - 2, Math.ceil(cy + rr));
+    function stir(x, y, vx, vy, radius, grip) {
+      var cx = x / SIM, cy = y / SIM, rc = radius / SIM;
+      var i0 = Math.max(1, Math.floor(cx - rc)), i1 = Math.min(gw - 2, Math.ceil(cx + rc));
+      var j0 = Math.max(1, Math.floor(cy - rc)), j1 = Math.min(gh - 2, Math.ceil(cy + rc));
       for (var j = j0; j <= j1; j++) {
         for (var i = i0; i <= i1; i++) {
-          var dx = (i + 0.5) * CELL_W - x, dy = (j + 0.5) * CELL_H - y;
-          var d = Math.sqrt(dx * dx + dy * dy);
-          if (d >= radius) continue;
-          var w = 1 - d / radius;
-          w *= w;
-          var idx = j * cols + i;
-          fd[idx] = Math.min(INK_CAP, fd[idx] + amount * w);
-          fu[idx] += vx * w * PUSH_FORCE;
-          fv[idx] += vy * w * PUSH_FORCE;
+          var dx = i - cx, dy = j - cy, d = Math.sqrt(dx * dx + dy * dy);
+          if (d >= rc) continue;
+          var w = 1 - d / rc;
+          w = w * w * (3 - 2 * w) * grip;
+          var idx = j * gw + i;
+          fu[idx] += (vx - fu[idx]) * w;
+          fv[idx] += (vy - fv[idx]) * w;
         }
       }
+    }
+
+    function sampleVal(x, y) {
+      var fx = x / SIM, fy = y / SIM;
+      var i0 = fx | 0, j0 = fy | 0, sx = fx - i0, sy = fy - j0;
+      if (i0 < 0 || j0 < 0 || i0 >= gw - 1 || j0 >= gh - 1) return 0;
+      var a = j0 * gw + i0, b = a + gw;
+      return (1 - sy) * ((1 - sx) * fval[a] + sx * fval[a + 1]) + sy * ((1 - sx) * fval[b] + sx * fval[b + 1]);
     }
 
     function drawFluid(t, dt) {
-      var i, j, idx;
-      if (pushTarget && !hasLast) { lastPX = pointerX; lastPY = pointerY; hasLast = true; }
-      if (!pushTarget) hasLast = false;
-      if (hasLast && (pointerX !== lastPX || pointerY !== lastPY)) {
-        var mx = pointerX - lastPX, my = pointerY - lastPY, dist = Math.sqrt(mx * mx + my * my);
-        var vx = Math.max(-VEL_CAP, Math.min(VEL_CAP, mx / dt / CELL_W)), vy = Math.max(-VEL_CAP, Math.min(VEL_CAP, my / dt / CELL_H));
-        var steps = Math.max(1, Math.ceil(dist / 14));
-        for (var k = 1; k <= steps; k++) inject(lastPX + mx * k / steps, lastPY + my * k / steps, vx, vy, INK_AMOUNT, INK_RADIUS);
-        lastPX = pointerX; lastPY = pointerY;
-        fluidAlive = 4;
+      var i, j, idx, k;
+      var q = pathQ;
+      pathQ = [];
+      if (!pushTarget) { hasLast = false; pvx = 0; pvy = 0; }
+      for (k = 0; k < q.length; k += 3) {
+        var px = q[k], py = q[k + 1], pt = q[k + 2];
+        if (!hasLast) { lastPX = px; lastPY = py; lastPT = pt; hasLast = true; continue; }
+        var mx = px - lastPX, my = py - lastPY, dist = Math.sqrt(mx * mx + my * my);
+        if (dist < 0.5) continue;
+        var sec = Math.max(0.004, (pt - lastPT) / 1000);
+        var ivx = Math.max(-VEL_CAP, Math.min(VEL_CAP, mx / sec / SIM)), ivy = Math.max(-VEL_CAP, Math.min(VEL_CAP, my / sec / SIM));
+        pvx += (ivx - pvx) * 0.45; pvy += (ivy - pvy) * 0.45;
+        var steps = Math.max(1, Math.ceil(dist / 5));
+        for (var m = 1; m <= steps; m++) stir(lastPX + mx * m / steps, lastPY + my * m / steps, pvx, pvy, STIR_RADIUS, STIR_GRIP / Math.sqrt(steps) );
+        lastPX = px; lastPY = py; lastPT = pt;
+        fluidAlive = 6;
       }
       if (splash) {
-        for (var a = 0; a < 14; a++) {
-          var ang = a / 14 * 6.283, cs = Math.cos(ang), sn = Math.sin(ang);
-          inject(splash.x + cs * 26, splash.y + sn * 26, cs * 38, sn * 38, 0.5, 34);
+        for (var a = 0; a < 16; a++) {
+          var ang = a / 16 * 6.283, cs = Math.cos(ang), sn = Math.sin(ang);
+          stir(splash.x + cs * 22, splash.y + sn * 22, cs * 32, sn * 32, 40, 0.8);
         }
         splash = null;
-        fluidAlive = 4;
+        fluidAlive = 6;
       }
 
-      var out = ctx;
-      out.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       if (fluidAlive <= 0) return false;
 
-      var n = cols * rows, tmp;
-      var vdamp = Math.exp(-VEL_DECAY * dt), ddamp = Math.exp(-DENSITY_DECAY * dt);
+      var n = gw * gh, tmp, idx2;
+      var vdamp = Math.exp(-VEL_DECAY * dt), relax = 1 - Math.exp(-DYE_RELAX * dt);
       advect(fu0, fu, dt); advect(fv0, fv, dt);
       tmp = fu; fu = fu0; fu0 = tmp; tmp = fv; fv = fv0; fv0 = tmp;
-      for (idx = 0; idx < n; idx++) { fu[idx] *= vdamp; fv[idx] *= vdamp; }
+      for (idx2 = 0; idx2 < n; idx2++) { fu[idx2] *= vdamp; fv[idx2] *= vdamp; }
       project();
-      advect(fd0, fd, dt);
-      tmp = fd; fd = fd0; fd0 = tmp;
+      advect(fdye0, fdye, dt);
+      tmp = fdye; fdye = fdye0; fdye0 = tmp;
 
       var peak = 0;
+      for (idx2 = 0; idx2 < n; idx2++) {
+        var dy = fdye[idx2] + (fdyeRest[idx2] - fdye[idx2]) * relax;
+        fdye[idx2] = dy;
+        var sp = Math.sqrt(fu[idx2] * fu[idx2] + fv[idx2] * fv[idx2]);
+        var dev = Math.abs(dy - fdyeRest[idx2]);
+        var val = sp / SPEED_SCALE + DYE_GAIN * dev * dev;
+        fval[idx2] = val;
+        if (val > peak) peak = val;
+      }
+
       for (j = 0; j < rows; j++) {
-        var row = j * cols;
+        var row = j * cols, wy = cellY[j];
         for (i = 0; i < cols; i++) {
           idx = row + i;
-          var dens = fd[idx] * ddamp - 0.004;
-          if (dens < 0) dens = 0;
-          fd[idx] = dens;
-          if (dens > peak) peak = dens;
-          if (dens < FLUID_FLOOR || hidden[idx]) continue;
-          var level = Math.min(LEVELS - 1, ((dens - FLUID_FLOOR) / FLUID_STEP) | 0);
-          out.drawImage(atlas, level * cellW, 0, cellW, cellH, i * cellW, j * cellH, cellW, cellH);
+          if (hidden[idx]) continue;
+          var v = sampleVal(cellX[i], wy);
+          if (v < FLUID_FLOOR) continue;
+          var level = Math.min(LEVELS - 1, ((v - FLUID_FLOOR) / FLUID_STEP) | 0);
+          ctx.drawImage(atlas, level * cellW, 0, cellW, cellH, i * cellW, j * cellH, cellW, cellH);
         }
       }
-      if (peak < FLUID_FLOOR * 0.6 && !pushTarget) fluidAlive--;
-      else if (fluidAlive < 2) fluidAlive = 2;
+      if (peak < FLUID_FLOOR * 0.7 && !pushTarget) {
+        fluidAlive--;
+        if (fluidAlive <= 0) { fu.fill(0); fv.fill(0); fdye.set(fdyeRest); }
+      } else if (fluidAlive < 3) {
+        fluidAlive = 3;
+      }
       return true;
     }
 
@@ -1165,6 +1197,12 @@
         pointerY = e.clientY;
         if (!pushTarget) { pushX = pointerX; pushY = pointerY; }
         pushTarget = 1;
+        if (fluidMode) {
+          var list = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
+          if (!list || !list.length) list = [e];
+          for (var li = 0; li < list.length; li++) pathQ.push(list[li].clientX, list[li].clientY, list[li].timeStamp || performance.now());
+          if (pathQ.length > 600) pathQ.splice(0, pathQ.length - 600);
+        }
       }, { passive: true });
       document.documentElement.addEventListener('pointerleave', function () { pushTarget = 0; });
       window.addEventListener('blur', function () { pushTarget = 0; });
