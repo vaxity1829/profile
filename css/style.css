@@ -151,9 +151,18 @@ button.label { border: 0; margin: 0; appearance: none; -webkit-appearance: none;
   transition: visibility 0s linear 1s;
 }
 .menu.open { visibility: visible; pointer-events: auto; transition: visibility 0s; }
-.menu .btn { height: 52px; }
-.menu .btn + .btn { margin-top: 16px; }
-.menu .label { padding: 0 28px; font-size: 15px; gap: 10px; }
+.menu .btn.panel { height: auto; }
+.menu .label.stack { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 6px 0; border-radius: 34px; }
+.menu .item {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  height: 46px; padding: 0 34px; font-size: 15px;
+  color: #fff; text-decoration: none; white-space: nowrap;
+  border-radius: 999px; transition: opacity .15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.menu .item:active { opacity: .72; }
+.menu .item:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.menu .sep { display: block; height: 1px; margin: 0 20px; background: linear-gradient(90deg, rgba(232, 222, 255, 0), rgba(232, 222, 255, .7) 50%, rgba(232, 222, 255, 0)); }
 .btn[data-origin] .label { opacity: 0; }
 
 .loader {
