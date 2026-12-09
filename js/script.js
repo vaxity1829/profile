@@ -17,10 +17,10 @@
   var PEAK_SIGMA = 15;
   var RIM_AT_11 = 0.1;
 
-  var FILL = [112, 89, 196];
+  var FILL = [98, 72, 186];
   var SHADOW_DY = 8;
   var SHADOW_ALPHA = 0.5;
-  var RIM_ALPHA = 0.38;
+  var RIM_ALPHA = 0.32;
   var GLOSS_ALPHA = 0.26;
   var GLOSS_RX = 140;
   var GLOSS_RY = 38;
@@ -849,59 +849,45 @@
     var ctx = canvas && canvas.getContext && canvas.getContext('2d');
     if (!ctx) return;
 
-    var CELL_W = 10, CELL_H = 17, FONT_PX = 14;
-    var GLYPHS = [
-      ['.', ',', '`'], [':', ';', '!'], ['-', '~', '_'], ['=', '+', '^'], ['+', '*', 'x'],
-      ['*', 'o', '%'], ['#', '&', '$'], ['%', '8', 'B'], ['@', 'M', 'W']
-    ];
-    var VARIANTS = 3;
-    var ALPHAS = [0.16, 0.2, 0.25, 0.3, 0.36, 0.42, 0.48, 0.54, 0.6];
-    var COLOR_EDGE = [128, 104, 214], COLOR_CORE = [226, 178, 255];
-    var FADE = 0.42, PUSH = 34;
+    var CELL_W = 9, CELL_H = 15, FONT_PX = 13;
+    var RAMP = ['.', ',', ':', ';', '!', '~', '+', '=', 'x', 'o', 'X', '#'];
+    var LEVELS = RAMP.length;
+    var THRESHOLD = 0.2, CEILING = 1.5;
+    var ALPHA_LOW = 0.16, ALPHA_HIGH = 0.66;
+    var COLOR_EDGE = [104, 84, 184], COLOR_CORE = [214, 186, 250];
+    var FADE = 0.4, PUSH = 30;
     var FPS_IDLE = 14, FPS_BUSY = 7, FPS_MIN = 5;
-    var CLUSTERS = 3, PER_CLUSTER = 4, BALLS = CLUSTERS * PER_CLUSTER;
-    var golden = 0.6180339887;
-    function frac(x) { return x - Math.floor(x); }
-    var ORBIT_FX = [], ORBIT_FY = [], ORBIT_PX = [], ORBIT_PY = [], SIZE = [];
-    var DRIFT_FX = [], DRIFT_FY = [], DRIFT_PX = [], DRIFT_PY = [];
-    var k0;
-    for (k0 = 0; k0 < BALLS; k0++) {
-      ORBIT_FX.push(0.28 + 0.4 * frac(k0 * golden));
-      ORBIT_FY.push(0.24 + 0.4 * frac(k0 * golden * 2.7 + 0.3));
-      ORBIT_PX.push(6.28 * frac(k0 * golden * 3.1));
-      ORBIT_PY.push(6.28 * frac(k0 * golden * 5.3 + 0.5));
-      SIZE.push(0.7 + 0.6 * frac(k0 * golden * 1.9 + 0.2));
-    }
-    DRIFT_FX = [0.07, 0.055, 0.09];
-    DRIFT_FY = [0.06, 0.085, 0.05];
-    DRIFT_PX = [0, 2.2, 4.3];
-    DRIFT_PY = [1, 3.1, 5.2];
+    var CLUSTERS = 3, BALLS = CLUSTERS * 2;
+    var DRIFT_FX = [0.07, 0.055, 0.09], DRIFT_FY = [0.06, 0.085, 0.05];
+    var DRIFT_PX = [0, 2.2, 4.3], DRIFT_PY = [1, 3.1, 5.2];
+    var SPIN = [0.11, -0.08, 0.14], SPIN_P = [0.5, 2.4, 4.1], SEP_P = [0, 2.1, 4.2];
+    var SIZE = [1, 0.85, 1.1, 0.9, 0.95, 1.05];
 
-    var ballX = new Float32Array(BALLS), ballY = new Float32Array(BALLS), ballR2 = new Float32Array(BALLS);
-    var orbitRadius = 0, warpAmount = 0, rowWarp = null, colWarp = null;
-    var width = 0, height = 0, ratio = 1, cols = 0, rows = 0, cellW = 0, cellH = 0;
-    var cellX = null, cellY = null, hidden = null, atlas = null, cellHash = null;
+    var ballX = new Float32Array(BALLS), ballY = new Float32Array(BALLS);
+    var ballCos = new Float32Array(BALLS), ballSin = new Float32Array(BALLS);
+    var ballInvU = new Float32Array(BALLS), ballInvW = new Float32Array(BALLS);
+    var width = 0, height = 0, ratio = 1, cols = 0, rows = 0, cellW = 0, cellH = 0, sigma = 60;
+    var cellX = null, cellY = null, hidden = null, atlas = null;
     var trail = !reducedMotion;
     var pointerX = 0, pointerY = 0, pushX = 0, pushY = 0, pushTarget = 0, pushLevel = 0, pushRadius = 120;
     var interval = 1000 / FPS_IDLE, cost = 0, slowFrames = 0, clock = 0;
 
     function buildAtlas() {
       atlas = document.createElement('canvas');
-      atlas.width = cellW * GLYPHS.length * VARIANTS;
+      atlas.width = cellW * LEVELS;
       atlas.height = cellH;
       var a = atlas.getContext('2d');
       a.font = (FONT_PX * ratio) + 'px ui-monospace, Menlo, Consolas, "Courier New", monospace';
       a.textAlign = 'center';
       a.textBaseline = 'middle';
-      for (var g = 0; g < GLYPHS.length; g++) {
-        var mix = g / (GLYPHS.length - 1);
+      for (var g = 0; g < LEVELS; g++) {
+        var mix = g / (LEVELS - 1);
         var red = Math.round(COLOR_EDGE[0] + (COLOR_CORE[0] - COLOR_EDGE[0]) * mix);
         var green = Math.round(COLOR_EDGE[1] + (COLOR_CORE[1] - COLOR_EDGE[1]) * mix);
         var blue = Math.round(COLOR_EDGE[2] + (COLOR_CORE[2] - COLOR_EDGE[2]) * mix);
-        a.fillStyle = 'rgba(' + red + ',' + green + ',' + blue + ',' + ALPHAS[g] + ')';
-        for (var v = 0; v < VARIANTS; v++) {
-          a.fillText(GLYPHS[g][v], (g * VARIANTS + v) * cellW + cellW / 2, cellH / 2 + ratio);
-        }
+        var alpha = ALPHA_LOW + (ALPHA_HIGH - ALPHA_LOW) * mix;
+        a.fillStyle = 'rgba(' + red + ',' + green + ',' + blue + ',' + alpha + ')';
+        a.fillText(RAMP[g], g * cellW + cellW / 2, cellH / 2 + ratio);
       }
     }
 
@@ -915,17 +901,13 @@
       canvas.height = Math.round(height * ratio);
       cols = Math.ceil(width / CELL_W);
       rows = Math.ceil(height / CELL_H);
+      var c, r;
       cellX = new Float32Array(cols);
       cellY = new Float32Array(rows);
-      var c, r;
       for (c = 0; c < cols; c++) cellX[c] = c * CELL_W + CELL_W / 2;
       for (r = 0; r < rows; r++) cellY[r] = r * CELL_H + CELL_H / 2;
 
       hidden = new Uint8Array(cols * rows);
-      cellHash = new Uint8Array(cols * rows);
-      for (r = 0; r < rows; r++) {
-        for (c = 0; c < cols; c++) cellHash[r * cols + c] = (Math.imul(c + 1, 73856093) ^ Math.imul(r + 1, 19349663)) >>> 7 & 255;
-      }
       var card = document.querySelector('.card');
       if (card) {
         var box = card.getBoundingClientRect();
@@ -940,33 +922,34 @@
       }
 
       var base = (width + height) / 2;
+      sigma = base * 0.085;
       pushRadius = Math.max(110, base * 0.16);
-      orbitRadius = base * 0.1;
-      warpAmount = base * 0.02;
-      rowWarp = new Float32Array(rows);
-      colWarp = new Float32Array(cols);
-      for (var k = 0; k < BALLS; k++) {
-        var radius = base * 0.064 * SIZE[k];
-        ballR2[k] = radius * radius;
-      }
       buildAtlas();
     }
 
     function draw(t) {
-      var k, r, c;
-      for (k = 0; k < BALLS; k++) {
-        var cl = (k / PER_CLUSTER) | 0;
-        var cx = width * (0.5 + 0.5 * Math.sin(t * DRIFT_FX[cl] + DRIFT_PX[cl]));
-        var cy = height * (0.5 + 0.5 * Math.cos(t * DRIFT_FY[cl] + DRIFT_PY[cl]));
-        ballX[k] = cx + orbitRadius * Math.cos(t * ORBIT_FX[k] + ORBIT_PX[k]);
-        ballY[k] = cy + orbitRadius * 0.8 * Math.sin(t * ORBIT_FY[k] + ORBIT_PY[k]);
+      var k, r, c, cl;
+      for (cl = 0; cl < CLUSTERS; cl++) {
+        var cx = width * (0.5 + 0.46 * Math.sin(t * DRIFT_FX[cl] + DRIFT_PX[cl]));
+        var cy = height * (0.5 + 0.46 * Math.cos(t * DRIFT_FY[cl] + DRIFT_PY[cl]));
+        var angle = t * SPIN[cl] + SPIN_P[cl];
+        var axisX = Math.cos(angle), axisY = Math.sin(angle);
+        var half = sigma * (0.95 + 0.9 * Math.sin(t * 0.3 + SEP_P[cl]));
+        for (var j = 0; j < 2; j++) {
+          k = cl * 2 + j;
+          var side = j ? 1 : -1;
+          var breathe = 1 + 0.12 * Math.sin(t * 0.9 + k * 1.7);
+          var along = sigma * SIZE[k] * breathe * 1.25;
+          var across = sigma * SIZE[k] * breathe * 0.9;
+          ballX[k] = cx + side * axisX * half;
+          ballY[k] = cy + side * axisY * half;
+          ballCos[k] = axisX;
+          ballSin[k] = axisY;
+          ballInvU[k] = 1 / (2 * along * along);
+          ballInvW[k] = 1 / (2 * across * across);
+        }
       }
-      for (r = 0; r < rows; r++) {
-        rowWarp[r] = warpAmount * (Math.sin(cellY[r] * 0.045 + t * 0.9) + 0.5 * Math.sin(cellY[r] * 0.11 - t * 1.3));
-      }
-      for (c = 0; c < cols; c++) {
-        colWarp[c] = warpAmount * (Math.sin(cellX[c] * 0.04 - t * 0.8) + 0.5 * Math.sin(cellX[c] * 0.1 + t * 1.2));
-      }
+
       if (trail) {
         ctx.globalCompositeOperation = 'destination-out';
         ctx.fillStyle = 'rgba(0,0,0,' + FADE + ')';
@@ -980,14 +963,15 @@
       pushY += (pointerY - pushY) * 0.4;
       var pushing = pushLevel > 0.02;
       var pushRadius2 = pushRadius * pushRadius;
-      var shimmer = t * 2.2;
+      var span = (CEILING - THRESHOLD) / LEVELS;
+
       for (r = 0; r < rows; r++) {
-        var y = cellY[r], row = r * cols, shiftX = rowWarp[r];
+        var y = cellY[r], row = r * cols;
         for (c = 0; c < cols; c++) {
           if (hidden[row + c]) continue;
-          var x = cellX[c] + shiftX, f = 0, yy = y + colWarp[c];
+          var x = cellX[c], yy = y;
           if (pushing) {
-            var px = cellX[c] - pushX, py = y - pushY, pd2 = px * px + py * py;
+            var px = x - pushX, py = y - pushY, pd2 = px * px + py * py;
             if (pd2 < pushRadius2) {
               var pd = Math.sqrt(pd2) || 1, pw = 1 - pd / pushRadius;
               var amount = pw * pw * PUSH * pushLevel;
@@ -995,16 +979,18 @@
               yy -= py / pd * amount;
             }
           }
+          var total = 0;
           for (k = 0; k < BALLS; k++) {
             var dx = x - ballX[k], dy = yy - ballY[k];
-            f += ballR2[k] / (dx * dx + dy * dy + 1);
+            var u = dx * ballCos[k] + dy * ballSin[k];
+            var w = dy * ballCos[k] - dx * ballSin[k];
+            var q = u * u * ballInvU[k] + w * w * ballInvW[k];
+            if (q < 9) total += Math.exp(-q);
           }
-          if (f < 0.5) continue;
-          var level = Math.min(GLYPHS.length - 1, Math.floor(Math.log(f * 2) * 3.2));
-          var hash = cellHash[row + c];
-          var variant = ((hash >> 4) + ((shimmer + (hash & 15) * 0.37) | 0)) % VARIANTS;
+          if (total < THRESHOLD) continue;
+          var level = Math.min(LEVELS - 1, ((total - THRESHOLD) / span) | 0);
           if (trail) ctx.clearRect(c * cellW, r * cellH, cellW, cellH);
-          ctx.drawImage(atlas, (level * VARIANTS + variant) * cellW, 0, cellW, cellH, c * cellW, r * cellH, cellW, cellH);
+          ctx.drawImage(atlas, level * cellW, 0, cellW, cellH, c * cellW, r * cellH, cellW, cellH);
         }
       }
     }
@@ -1058,6 +1044,97 @@
     if (document.readyState === 'complete') start(); else window.addEventListener('load', start);
   }
 
+  function initSnow() {
+    var canvas = document.getElementById('snow');
+    var ctx = canvas && canvas.getContext && canvas.getContext('2d');
+    if (!ctx) return;
+    if (reducedMotion) { canvas.style.display = 'none'; return; }
+
+    var FPS = 30, MAX_FLAKES = 120, MIN_FLAKES = 40, AREA_PER_FLAKE = 9000;
+    var width = 0, height = 0, ratio = 1, total = 0, active = 0;
+    var flakes = [], sprite = null, last = 0, cost = 0, slowFrames = 0;
+
+    function buildSprite() {
+      var size = 48;
+      sprite = document.createElement('canvas');
+      sprite.width = sprite.height = size;
+      var s = sprite.getContext('2d');
+      var g = s.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(0.5, 'rgba(255,255,255,0.9)');
+      g.addColorStop(0.8, 'rgba(255,255,255,0.25)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      s.fillStyle = g;
+      s.fillRect(0, 0, size, size);
+    }
+
+    function spawn(flake, initial) {
+      var depth = Math.random();
+      flake.depth = depth;
+      flake.size = 2.2 + depth * depth * 6.5;
+      flake.speed = 16 + depth * 40;
+      flake.alpha = 0.3 + depth * 0.55;
+      flake.sway = 6 + depth * 18;
+      flake.swayRate = 0.35 + Math.random() * 0.7;
+      flake.phase = Math.random() * 6.283;
+      flake.x = Math.random() * width;
+      flake.y = initial ? Math.random() * height : -flake.size * 2;
+      return flake;
+    }
+
+    function layout() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      ratio = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      total = Math.max(MIN_FLAKES, Math.min(MAX_FLAKES, Math.round(width * height / AREA_PER_FLAKE)));
+      if (active === 0 || active > total) active = total;
+      while (flakes.length < MAX_FLAKES) flakes.push(spawn({}, true));
+      for (var i = 0; i < flakes.length; i++) if (flakes[i].x > width) flakes[i].x = Math.random() * width;
+    }
+
+    function frame(now) {
+      var started = performance.now();
+      var dt = last ? Math.min((now - last) / 1000, 0.1) : 1 / FPS;
+      last = now;
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      for (var i = 0; i < active; i++) {
+        var f = flakes[i];
+        f.y += f.speed * dt;
+        f.phase += f.swayRate * dt;
+        if (f.y > height + f.size) spawn(f, false);
+        var x = f.x + Math.sin(f.phase) * f.sway;
+        ctx.globalAlpha = f.alpha;
+        ctx.drawImage(sprite, x - f.size, f.y - f.size, f.size * 2, f.size * 2);
+      }
+      ctx.globalAlpha = 1;
+      var spent = performance.now() - started;
+      cost += (spent - cost) * 0.1;
+      if (performance.now() > adaptAfter && cost > 2.5 && active > MIN_FLAKES * 0.6) {
+        slowFrames++;
+        if (slowFrames > 20) { active = Math.max(Math.round(MIN_FLAKES * 0.6), Math.round(active * 0.85)); slowFrames = 0; }
+      } else {
+        slowFrames = 0;
+      }
+      setTimeout(function () { requestAnimationFrame(frame); }, Math.max(0, 1000 / FPS - spent));
+    }
+
+    var resizeQueued = 0;
+    window.addEventListener('resize', function () {
+      if (resizeQueued) return;
+      resizeQueued = requestAnimationFrame(function () { resizeQueued = 0; layout(); });
+    });
+
+    function start() {
+      buildSprite();
+      layout();
+      requestAnimationFrame(frame);
+    }
+    if (document.readyState === 'complete') start(); else window.addEventListener('load', start);
+  }
+
   var fieldsById = {};
   var fieldEls = document.querySelectorAll('.goo-field');
   for (var f = 0; f < fieldEls.length; f++) fieldsById[fieldEls[f].id] = createField(fieldEls[f]);
@@ -1066,5 +1143,6 @@
   initLoader();
   initMenu();
   initAscii();
+  initSnow();
   loadCursor();
 })();
