@@ -152,7 +152,7 @@ button.label { border: 0; margin: 0; appearance: none; -webkit-appearance: none;
 }
 .menu.open { visibility: visible; pointer-events: auto; transition: visibility 0s; }
 .menu .btn.panel { height: auto; }
-.menu .label.stack { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 6px 0; border-radius: 34px; }
+.menu .label.stack { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 6px 0; border-radius: 26px; }
 .menu .item {
   display: flex; align-items: center; justify-content: center; gap: 10px;
   height: 46px; padding: 0 34px; font-size: 15px;

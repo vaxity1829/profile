@@ -519,8 +519,10 @@
     var origin = btn.dataset.origin ? document.getElementById(btn.dataset.origin) : null;
     var frozenBy = btn.dataset.freeze ? document.getElementById(btn.dataset.freeze) : null;
 
-    var count = Number(btn.dataset.nodes) || 3;
-    var nodeRadius = btn.offsetHeight / 2;
+    var perRow = Number(btn.dataset.nodes) || 3;
+    var rows = Number(btn.dataset.rows) || 1;
+    var count = perRow * rows;
+    var nodeRadius = Number(btn.dataset.radius) || btn.offsetHeight / 2;
     var member = field.addMember(count);
     var i;
     btn.classList.add('soft');
@@ -554,8 +556,12 @@
 
       var ox = cx - fieldRect.left, oy = cy - fieldRect.top;
       var scale = press.x;
-      var gap = (w - nodeRadius * 2) / (count - 1);
-      function restOffset(index) { return (nodeRadius + index * gap - w / 2) * scale; }
+      var gap = (w - nodeRadius * 2) / (perRow - 1);
+      var gapY = rows > 1 ? (h - nodeRadius * 2) / (rows - 1) : 0;
+      function restRawX(index) { return nodeRadius + (index % perRow) * gap - w / 2; }
+      function restRawY(index) { return rows > 1 ? nodeRadius + Math.floor(index / perRow) * gapY - h / 2 : 0; }
+      function restOffset(index) { return restRawX(index) * scale; }
+      function restOffsetY(index) { return restRawY(index) * scale; }
 
       var targetShiftX = 0, targetShiftY = 0, targetLead = 0, near = false;
       var aimX = leadX, aimY = leadY;
@@ -601,11 +607,11 @@
         var node = nodes[i];
         node.targetX = 0; node.targetY = 0; node.targetS = 1;
         if (folded) {
-          node.targetX = originRect.left + originRect.width / 2 - (rect.left + nodeRadius + i * gap);
-          node.targetY = originRect.top + originRect.height / 2 - cy;
+          node.targetX = originRect.left + originRect.width / 2 - (cx + restRawX(i));
+          node.targetY = originRect.top + originRect.height / 2 - (cy + restRawY(i));
           node.targetS = 0.4;
         } else if (curX !== null) {
-          var vx = curX - (ox + restOffset(i)), vy = curY - oy;
+          var vx = curX - (ox + restOffset(i)), vy = curY - (oy + restOffsetY(i));
           var distance = Math.hypot(vx, vy) || 1;
           if (distance < RANGE) {
             var influence = Math.pow(smoothstep(1 - distance / RANGE), 0.7);
@@ -621,7 +627,8 @@
         var d = dt / 2;
         for (i = 0; i < count; i++) {
           var a = nodes[i];
-          var prev = nodes[Math.max(i - 1, 0)], next = nodes[Math.min(i + 1, count - 1)];
+          var col = i % perRow, rowBase = i - col;
+          var prev = nodes[rowBase + Math.max(col - 1, 0)], next = nodes[rowBase + Math.min(col + 1, perRow - 1)];
           var far = clamp((Math.hypot(a.targetX - a.x.x, a.targetY - a.y.x) - 12) / 60, 0, 1);
           var stiffness = 230 - 125 * far, damping = 26 - 10 * far;
           a.x.v += (stiffness * (a.targetX - a.x.x) - damping * a.x.v + 90 * ((prev.x.x + next.x.x) / 2 - a.x.x)) * d;
@@ -649,9 +656,9 @@
       for (i = 0; i < count; i++) {
         var q = nodes[i];
         circles[i * 3] = ox + restOffset(i) + q.x.x;
-        circles[i * 3 + 1] = oy + q.y.x;
+        circles[i * 3 + 1] = oy + restOffsetY(i) + q.y.x;
         circles[i * 3 + 2] = nodeRadius * q.s.x * scale;
-        if (i > count * 0.3 && i < count * 0.7) { midX += q.x.x; midY += q.y.x; midCount++; }
+        if (i % perRow > perRow * 0.3 && i % perRow < perRow * 0.7) { midX += q.x.x; midY += q.y.x; midCount++; }
         displaced = Math.max(displaced, Math.hypot(q.x.x, q.y.x) + Math.abs(1 - q.s.x) * 60);
       }
 
