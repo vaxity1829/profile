@@ -1050,9 +1050,16 @@
     if (!ctx) return;
     if (reducedMotion) { canvas.style.display = 'none'; return; }
 
-    var FPS = 30, MAX_FLAKES = 120, MIN_FLAKES = 40, AREA_PER_FLAKE = 9000;
+    var FPS_IDLE = 30, MAX_FLAKES = 120, MIN_FLAKES = 40, AREA_PER_FLAKE = 9000;
+    var MAX_DEBRIS = 90, COL_W = 3, PILE_CAP = 15, PILE_START = 1.6, REPOSE = 0.85;
+    var FLAKE_AREA = 2, DEBRIS_AREA = 14;
     var width = 0, height = 0, ratio = 1, total = 0, active = 0;
-    var flakes = [], sprite = null, last = 0, cost = 0, slowFrames = 0;
+    var flakes = [], debris = [], sprite = null, last = 0, cost = 0, slowFrames = 0;
+    var cardEl = document.querySelector('.card');
+    var cardLeft = 0, cardRight = 0, cardTop = 0, cardBottom = 0, cardCheck = 0;
+    var pile = new Float32Array(0), cols = 0, removed = 0, fill = null;
+    var pointer = { x: 0, y: 0, px: 0, py: 0, has: false, down: false, moved: false, touch: false };
+    var seg = { on: false, x0: 0, y0: 0, x1: 0, y1: 0, vx: 0, vy: 0, speed: 0, radius: 44 };
 
     function buildSprite() {
       var size = 48;
@@ -1068,18 +1075,159 @@
       s.fillRect(0, 0, size, size);
     }
 
-    function spawn(flake, initial) {
+    function measureCard() {
+      if (!cardEl) return;
+      var box = cardEl.getBoundingClientRect();
+      var newCols = Math.max(1, Math.ceil(box.width / COL_W));
+      if (newCols !== cols) {
+        var next = new Float32Array(newCols);
+        for (var i = 0; i < newCols; i++) next[i] = pile.length ? pile[Math.min(pile.length - 1, Math.round(i * pile.length / newCols))] : PILE_START;
+        pile = next;
+        cols = newCols;
+      }
+      cardLeft = box.left; cardRight = box.right; cardTop = box.top; cardBottom = box.bottom;
+    }
+
+    function resetFlake(f, initial) {
       var depth = Math.random();
-      flake.depth = depth;
-      flake.size = 2.2 + depth * depth * 6.5;
-      flake.speed = 16 + depth * 40;
-      flake.alpha = 0.3 + depth * 0.55;
-      flake.sway = 6 + depth * 18;
-      flake.swayRate = 0.35 + Math.random() * 0.7;
-      flake.phase = Math.random() * 6.283;
-      flake.x = Math.random() * width;
-      flake.y = initial ? Math.random() * height : -flake.size * 2;
-      return flake;
+      f.depth = depth;
+      f.size = 2.2 + depth * depth * 6.5;
+      f.speed = 16 + depth * 40;
+      f.alpha = 0.3 + depth * 0.55;
+      f.sway = 6 + depth * 18;
+      f.swayRate = 0.35 + Math.random() * 0.7;
+      f.phase = Math.random() * 6.283;
+      f.x = Math.random() * width;
+      f.y = initial ? Math.random() * height : -f.size * 2;
+      if (initial && cols && f.x >= cardLeft - 4 && f.x <= cardRight + 4 && f.y >= cardTop - PILE_CAP && f.y <= cardBottom) f.y = Math.random() * Math.max(1, cardTop - PILE_CAP);
+      f.vx = 0;
+      f.vy = f.speed;
+      return f;
+    }
+
+    function addSnow(x, area) {
+      if (!cols) return;
+      var center = (x - cardLeft) / COL_W;
+      var sigma = Math.max(1.2, Math.sqrt(area / FLAKE_AREA) / COL_W * 1.1);
+      var lo = Math.max(0, Math.floor(center - sigma * 3)), hi = Math.min(cols - 1, Math.ceil(center + sigma * 3));
+      var sum = 0, j, w;
+      for (j = lo; j <= hi; j++) sum += Math.exp(-((j - center) * (j - center)) / (2 * sigma * sigma));
+      if (!sum) return;
+      for (j = lo; j <= hi; j++) {
+        w = Math.exp(-((j - center) * (j - center)) / (2 * sigma * sigma)) / sum;
+        var room = Math.max(0, 1 - pile[j] / PILE_CAP);
+        pile[j] = Math.min(PILE_CAP, pile[j] + area * w / COL_W * room);
+      }
+    }
+
+    function settle() {
+      var i, d, m;
+      for (var pass = 0; pass < 2; pass++) {
+        for (i = 0; i < cols - 1; i++) {
+          d = pile[i] - pile[i + 1];
+          if (d > REPOSE) { m = (d - REPOSE) * 0.3; pile[i] -= m; pile[i + 1] += m; }
+          else if (d < -REPOSE) { m = (-d - REPOSE) * 0.3; pile[i] += m; pile[i + 1] -= m; }
+        }
+        if (pile[0] > REPOSE) pile[0] -= (pile[0] - REPOSE) * 0.3;
+        if (pile[cols - 1] > REPOSE) pile[cols - 1] -= (pile[cols - 1] - REPOSE) * 0.3;
+      }
+    }
+
+    function pushFlake(f) {
+      var dx = seg.x1 - seg.x0, dy = seg.y1 - seg.y0, len2 = dx * dx + dy * dy;
+      var t = len2 ? ((f.x - seg.x0) * dx + (f.y - seg.y0) * dy) / len2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      var nx = f.x - (seg.x0 + dx * t), ny = f.y - (seg.y0 + dy * t);
+      var dist = Math.sqrt(nx * nx + ny * ny);
+      if (dist >= seg.radius) return;
+      var w = 1 - dist / seg.radius;
+      w *= w;
+      var norm = dist || 1;
+      var kick = Math.min(seg.speed, 900) * 0.3;
+      f.vx += seg.vx * w * 0.7 + nx / norm * kick * w;
+      f.vy += seg.vy * w * 0.7 + ny / norm * kick * w;
+      var v2 = f.vx * f.vx + f.vy * f.vy;
+      if (v2 > 640000) { var scale = 800 / Math.sqrt(v2); f.vx *= scale; f.vy *= scale; }
+    }
+
+    function spawnDebris(x, y) {
+      var d;
+      if (debris.length < MAX_DEBRIS) { d = {}; debris.push(d); }
+      else {
+        for (var i = 0; i < debris.length; i++) if (!debris[i].live) { d = debris[i]; break; }
+        if (!d) return false;
+      }
+      d.live = true;
+      d.size = 2.2 + Math.random() * 1.4;
+      d.alpha = 0.75 + Math.random() * 0.2;
+      d.speed = 20 + Math.random() * 14;
+      d.sway = 6 + Math.random() * 8;
+      d.swayRate = 0.5 + Math.random() * 0.6;
+      d.phase = Math.random() * 6.283;
+      d.x = x; d.y = y;
+      var spread = Math.min(seg.speed, 900);
+      d.vx = seg.vx * 0.55 + (Math.random() - 0.5) * (60 + spread * 0.2);
+      d.vy = seg.vy * 0.45 - (40 + Math.random() * (90 + spread * 0.15));
+      return true;
+    }
+
+    function carve() {
+      if (!cols || !seg.on) return;
+      var steps = Math.max(1, Math.min(8, Math.ceil(Math.hypot(seg.x1 - seg.x0, seg.y1 - seg.y0) / (seg.radius * 0.5))));
+      var rate = 0.7 + seg.speed * 0.004;
+      for (var k = 0; k <= steps; k++) {
+        var sx = seg.x0 + (seg.x1 - seg.x0) * k / steps, sy = seg.y0 + (seg.y1 - seg.y0) * k / steps;
+        if (sx < cardLeft - seg.radius || sx > cardRight + seg.radius || sy > cardTop + 10 || sy < cardTop - PILE_CAP - seg.radius) continue;
+        var lo = Math.max(0, Math.floor((sx - seg.radius - cardLeft) / COL_W)), hi = Math.min(cols - 1, Math.ceil((sx + seg.radius - cardLeft) / COL_W));
+        for (var c = lo; c <= hi; c++) {
+          var colX = cardLeft + c * COL_W, cdx = colX - sx, cdy = cardTop - pile[c] - sy;
+          var w = 1 - Math.sqrt(cdx * cdx + cdy * cdy) / seg.radius;
+          if (w <= 0 || pile[c] <= 0.05) continue;
+          var take = Math.min(pile[c], w * rate);
+          pile[c] -= take;
+          removed += take * COL_W;
+          while (removed >= DEBRIS_AREA) {
+            if (!spawnDebris(colX + Math.random() * COL_W, cardTop - pile[c])) { removed = 0; break; }
+            removed -= DEBRIS_AREA;
+          }
+        }
+      }
+    }
+
+    function stepFlake(f, dt, isDebris) {
+      var k = 1 - Math.exp(-(isDebris ? 1.4 : 1.6) * dt);
+      f.phase += f.swayRate * dt;
+      f.vx += (Math.cos(f.phase) * f.sway * f.swayRate - f.vx) * k;
+      f.vy += (f.speed - f.vy) * k;
+      if (seg.on) pushFlake(f);
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      if (cols && f.x >= cardLeft && f.x <= cardRight && f.y < cardTop + 30 && f.y >= cardTop - PILE_CAP - 2) {
+        var col = Math.min(cols - 1, ((f.x - cardLeft) / COL_W) | 0);
+        if (f.y + f.size * 0.25 >= cardTop - pile[col]) {
+          addSnow(f.x, isDebris ? DEBRIS_AREA : f.size * f.size * FLAKE_AREA);
+          return true;
+        }
+      }
+      return f.y > height + f.size * 2 || f.x < -60 || f.x > width + 60;
+    }
+
+    function drawPile() {
+      if (!cols) return;
+      var base = cardTop + 2;
+      if (!fill || fill.top !== cardTop) {
+        var g = ctx.createLinearGradient(0, cardTop - PILE_CAP, 0, base);
+        g.addColorStop(0, 'rgba(255,255,255,0.98)');
+        g.addColorStop(1, 'rgba(208,218,250,0.92)');
+        fill = { top: cardTop, style: g };
+      }
+      ctx.beginPath();
+      ctx.moveTo(cardLeft, base);
+      for (var i = 0; i < cols; i++) ctx.lineTo(cardLeft + i * COL_W + COL_W / 2, cardTop - pile[i]);
+      ctx.lineTo(cardRight, base);
+      ctx.closePath();
+      ctx.fillStyle = fill.style;
+      ctx.fill();
     }
 
     function layout() {
@@ -1090,36 +1238,89 @@
       canvas.height = Math.round(height * ratio);
       total = Math.max(MIN_FLAKES, Math.min(MAX_FLAKES, Math.round(width * height / AREA_PER_FLAKE)));
       if (active === 0 || active > total) active = total;
-      while (flakes.length < MAX_FLAKES) flakes.push(spawn({}, true));
-      for (var i = 0; i < flakes.length; i++) if (flakes[i].x > width) flakes[i].x = Math.random() * width;
+      measureCard();
+      while (flakes.length < MAX_FLAKES) flakes.push(resetFlake({}, true));
+      fill = null;
     }
 
     function frame(now) {
       var started = performance.now();
-      var dt = last ? Math.min((now - last) / 1000, 0.1) : 1 / FPS;
+      var dt = last ? Math.min((now - last) / 1000, 0.1) : 1 / FPS_IDLE;
       last = now;
+
+      if (now - cardCheck > 1000) { cardCheck = now; measureCard(); }
+
+      seg.on = false;
+      if (pointer.has && pointer.moved && dt > 0) {
+        var mx = pointer.x - pointer.px, my = pointer.y - pointer.py, len = Math.sqrt(mx * mx + my * my);
+        if (len > 0.5) {
+          seg.on = true;
+          seg.x0 = pointer.px; seg.y0 = pointer.py; seg.x1 = pointer.x; seg.y1 = pointer.y;
+          seg.vx = Math.max(-1500, Math.min(1500, mx / dt));
+          seg.vy = Math.max(-1500, Math.min(1500, my / dt));
+          seg.speed = len / dt;
+          seg.radius = pointer.touch ? 64 : 44;
+        }
+        pointer.px = pointer.x; pointer.py = pointer.y; pointer.moved = false;
+      }
+
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       ctx.clearRect(0, 0, width, height);
-      for (var i = 0; i < active; i++) {
-        var f = flakes[i];
-        f.y += f.speed * dt;
-        f.phase += f.swayRate * dt;
-        if (f.y > height + f.size) spawn(f, false);
-        var x = f.x + Math.sin(f.phase) * f.sway;
+
+      carve();
+      settle();
+      drawPile();
+
+      var i, f;
+      for (i = 0; i < active; i++) {
+        f = flakes[i];
+        if (stepFlake(f, dt, false)) resetFlake(f, false);
         ctx.globalAlpha = f.alpha;
-        ctx.drawImage(sprite, x - f.size, f.y - f.size, f.size * 2, f.size * 2);
+        ctx.drawImage(sprite, f.x - f.size, f.y - f.size, f.size * 2, f.size * 2);
+      }
+      var liveDebris = 0;
+      for (i = 0; i < debris.length; i++) {
+        f = debris[i];
+        if (!f.live) continue;
+        if (stepFlake(f, dt, true)) { f.live = false; continue; }
+        liveDebris++;
+        ctx.globalAlpha = f.alpha;
+        ctx.drawImage(sprite, f.x - f.size, f.y - f.size, f.size * 2, f.size * 2);
       }
       ctx.globalAlpha = 1;
+
       var spent = performance.now() - started;
       cost += (spent - cost) * 0.1;
-      if (performance.now() > adaptAfter && cost > 2.5 && active > MIN_FLAKES * 0.6) {
+      if (performance.now() > adaptAfter && cost > 3 && active > MIN_FLAKES * 0.6) {
         slowFrames++;
         if (slowFrames > 20) { active = Math.max(Math.round(MIN_FLAKES * 0.6), Math.round(active * 0.85)); slowFrames = 0; }
       } else {
         slowFrames = 0;
       }
-      setTimeout(function () { requestAnimationFrame(frame); }, Math.max(0, 1000 / FPS - spent));
+      var lively = seg.on || liveDebris > 0 || pointer.moved;
+      if (lively) requestAnimationFrame(frame);
+      else setTimeout(function () { requestAnimationFrame(frame); }, Math.max(0, 1000 / FPS_IDLE - spent));
     }
+
+    window.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch' && !pointer.down) return;
+      if (!pointer.has) { pointer.px = e.clientX; pointer.py = e.clientY; }
+      pointer.x = e.clientX; pointer.y = e.clientY;
+      pointer.has = true; pointer.moved = true; pointer.touch = e.pointerType !== 'mouse';
+    }, { passive: true });
+    window.addEventListener('pointerdown', function (e) {
+      pointer.down = true;
+      pointer.x = pointer.px = e.clientX; pointer.y = pointer.py = e.clientY;
+      pointer.has = true; pointer.moved = false; pointer.touch = e.pointerType !== 'mouse';
+    }, { passive: true });
+    function pointerEnd(e) {
+      pointer.down = false;
+      if (e.pointerType !== 'mouse') pointer.has = false;
+    }
+    window.addEventListener('pointerup', pointerEnd, { passive: true });
+    window.addEventListener('pointercancel', pointerEnd, { passive: true });
+    document.documentElement.addEventListener('pointerleave', function () { pointer.has = false; });
+    window.addEventListener('blur', function () { pointer.has = false; pointer.down = false; });
 
     var resizeQueued = 0;
     window.addEventListener('resize', function () {

@@ -152,7 +152,7 @@ button.label { border: 0; margin: 0; appearance: none; -webkit-appearance: none;
 }
 .menu.open { visibility: visible; pointer-events: auto; transition: visibility 0s; }
 .menu .btn { height: 52px; }
-.menu .btn + .btn { margin-top: -12px; }
+.menu .btn + .btn { margin-top: 16px; }
 .menu .label { padding: 0 28px; font-size: 15px; gap: 10px; }
 .btn[data-origin] .label { opacity: 0; }
 
