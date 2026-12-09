@@ -878,11 +878,12 @@
     var trail = !reducedMotion;
     var pointerX = 0, pointerY = 0, pushX = 0, pushY = 0, pushTarget = 0, pushLevel = 0, pushRadius = 120;
     var interval = 1000 / FPS_IDLE, cost = 0, slowFrames = 0, clock = 0;
-    var waveMode = finePointer.matches;
-    var WAVE_FPS = 24, WAVE_BUSY_FPS = 14, WAVE_FLOOR = 0.14, WAVE_STEP = 0.07, RIPPLE_R = 240, RING_SPEED = 430;
-    var cs1 = null, cc1 = null, cs2 = null, cc2 = null, rs1 = null, rc1 = null, rs2 = null, rc2 = null;
-    var clicks = [];
-    if (waveMode) interval = 1000 / WAVE_FPS;
+    var fluidMode = finePointer.matches;
+    var FLUID_FPS = 36, FLUID_IDLE = 8, FLUID_FLOOR = 0.05, FLUID_STEP = 0.085, PRESSURE_PASSES = 12;
+    var INK_RADIUS = 40, INK_AMOUNT = 0.55, INK_CAP = 1.5, PUSH_FORCE = 0.4, VEL_CAP = 45;
+    var DENSITY_DECAY = 1.15, VEL_DECAY = 1.5;
+    var fu = null, fv = null, fu0 = null, fv0 = null, fd = null, fd0 = null, fp = null, fdiv = null;
+    var fluidAlive = 0, lastPX = 0, lastPY = 0, hasLast = false, splash = null;
 
     function buildAtlas() {
       atlas = document.createElement('canvas');
@@ -919,13 +920,11 @@
       for (c = 0; c < cols; c++) cellX[c] = c * CELL_W + CELL_W / 2;
       for (r = 0; r < rows; r++) cellY[r] = r * CELL_H + CELL_H / 2;
 
-      if (waveMode) {
-        cs1 = new Float32Array(cols); cc1 = new Float32Array(cols); cs2 = new Float32Array(cols); cc2 = new Float32Array(cols);
-        rs1 = new Float32Array(rows); rc1 = new Float32Array(rows); rs2 = new Float32Array(rows); rc2 = new Float32Array(rows);
-        for (c = 0; c < cols; c++) {
-          cs1[c] = Math.sin(cellX[c] * 0.011); cc1[c] = Math.cos(cellX[c] * 0.011);
-          cs2[c] = Math.sin(cellX[c] * 0.006); cc2[c] = Math.cos(cellX[c] * 0.006);
-        }
+      if (fluidMode) {
+        var cells = cols * rows;
+        fu = new Float32Array(cells); fv = new Float32Array(cells); fu0 = new Float32Array(cells); fv0 = new Float32Array(cells);
+        fd = new Float32Array(cells); fd0 = new Float32Array(cells); fp = new Float32Array(cells); fdiv = new Float32Array(cells);
+        fluidAlive = 0;
       }
 
       hidden = new Uint8Array(cols * rows);
@@ -948,51 +947,122 @@
       buildAtlas();
     }
 
-    function drawWave(t) {
-      var r, c, i;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      pushLevel += (pushTarget - pushLevel) * 0.25;
-      pushX += (pointerX - pushX) * 0.35;
-      pushY += (pointerY - pushY) * 0.35;
-      var pushing = pushLevel > 0.02;
-      for (r = 0; r < rows; r++) {
-        var y = cellY[r];
-        var a1 = y * 0.006 + t * 0.5 + 1.6 * Math.sin(y * 0.004 + t * 0.23);
-        var a2 = -y * 0.013 - t * 0.35;
-        rs1[r] = Math.sin(a1); rc1[r] = Math.cos(a1); rs2[r] = Math.sin(a2); rc2[r] = Math.cos(a2);
-      }
-      for (i = clicks.length - 1; i >= 0; i--) if (t - clicks[i].t > 3.2) clicks.splice(i, 1);
-      var R2 = RIPPLE_R * RIPPLE_R;
-      for (r = 0; r < rows; r++) {
-        var row = r * cols, yy = cellY[r];
-        for (c = 0; c < cols; c++) {
-          if (hidden[row + c]) continue;
-          var b1 = (cs1[c] * rc1[r] + cc1[c] * rs1[r]) * 0.5 + 0.5;
-          var b2 = (cs2[c] * rc2[r] + cc2[c] * rs2[r]) * 0.5 + 0.5;
-          var v = b1 * b1 * 0.5 + b2 * b2 * b2 * 0.25;
-          var x = cellX[c];
-          if (pushing) {
-            var px = x - pushX, py = yy - pushY, d2 = px * px + py * py;
-            if (d2 < R2) {
-              var d = Math.sqrt(d2), fall = 1 - d / RIPPLE_R;
-              var ring = Math.sin(d * 0.075 - t * 7);
-              v += (fall * fall * 0.5 + (ring > 0 ? ring * fall * 0.45 : 0)) * pushLevel;
-            }
-          }
-          for (i = 0; i < clicks.length; i++) {
-            var cx = x - clicks[i].x, cy = yy - clicks[i].y, age = t - clicks[i].t;
-            var gap = Math.abs(Math.sqrt(cx * cx + cy * cy) - age * RING_SPEED);
-            if (gap < 54) { var q = 1 - gap / 54; v += q * q * 0.95 * (1 - age / 3.2); }
-          }
-          if (v < WAVE_FLOOR) continue;
-          var level = Math.min(LEVELS - 1, ((v - WAVE_FLOOR) / WAVE_STEP) | 0);
-          ctx.drawImage(atlas, level * cellW, 0, cellW, cellH, c * cellW, r * cellH, cellW, cellH);
+    function advect(dst, src, dt) {
+      var maxX = cols - 1.001, maxY = rows - 1.001;
+      for (var j = 1; j < rows - 1; j++) {
+        for (var i = 1; i < cols - 1; i++) {
+          var idx = j * cols + i;
+          var x = i - fu[idx] * dt, y = j - fv[idx] * dt;
+          if (x < 0.5) x = 0.5; else if (x > maxX) x = maxX;
+          if (y < 0.5) y = 0.5; else if (y > maxY) y = maxY;
+          var i0 = x | 0, j0 = y | 0, sx = x - i0, sy = y - j0;
+          var a = j0 * cols + i0, b = a + cols;
+          dst[idx] = (1 - sy) * ((1 - sx) * src[a] + sx * src[a + 1]) + sy * ((1 - sx) * src[b] + sx * src[b + 1]);
         }
       }
     }
 
+    function project() {
+      var i, j, idx, pass;
+      for (j = 1; j < rows - 1; j++) {
+        for (i = 1; i < cols - 1; i++) {
+          idx = j * cols + i;
+          fdiv[idx] = -0.5 * (fu[idx + 1] - fu[idx - 1] + fv[idx + cols] - fv[idx - cols]);
+          fp[idx] = 0;
+        }
+      }
+      for (pass = 0; pass < PRESSURE_PASSES; pass++) {
+        for (j = 1; j < rows - 1; j++) {
+          for (i = 1; i < cols - 1; i++) {
+            idx = j * cols + i;
+            fp[idx] = (fdiv[idx] + fp[idx - 1] + fp[idx + 1] + fp[idx - cols] + fp[idx + cols]) * 0.25;
+          }
+        }
+      }
+      for (j = 1; j < rows - 1; j++) {
+        for (i = 1; i < cols - 1; i++) {
+          idx = j * cols + i;
+          fu[idx] -= 0.5 * (fp[idx + 1] - fp[idx - 1]);
+          fv[idx] -= 0.5 * (fp[idx + cols] - fp[idx - cols]);
+        }
+      }
+    }
+
+    function inject(x, y, vx, vy, amount, radius) {
+      var cx = x / CELL_W, cy = y / CELL_H;
+      var rc = radius / CELL_W + 1, rr = radius / CELL_H + 1;
+      var i0 = Math.max(1, Math.floor(cx - rc)), i1 = Math.min(cols - 2, Math.ceil(cx + rc));
+      var j0 = Math.max(1, Math.floor(cy - rr)), j1 = Math.min(rows - 2, Math.ceil(cy + rr));
+      for (var j = j0; j <= j1; j++) {
+        for (var i = i0; i <= i1; i++) {
+          var dx = (i + 0.5) * CELL_W - x, dy = (j + 0.5) * CELL_H - y;
+          var d = Math.sqrt(dx * dx + dy * dy);
+          if (d >= radius) continue;
+          var w = 1 - d / radius;
+          w *= w;
+          var idx = j * cols + i;
+          fd[idx] = Math.min(INK_CAP, fd[idx] + amount * w);
+          fu[idx] += vx * w * PUSH_FORCE;
+          fv[idx] += vy * w * PUSH_FORCE;
+        }
+      }
+    }
+
+    function drawFluid(t, dt) {
+      var i, j, idx;
+      if (pushTarget && !hasLast) { lastPX = pointerX; lastPY = pointerY; hasLast = true; }
+      if (!pushTarget) hasLast = false;
+      if (hasLast && (pointerX !== lastPX || pointerY !== lastPY)) {
+        var mx = pointerX - lastPX, my = pointerY - lastPY, dist = Math.sqrt(mx * mx + my * my);
+        var vx = Math.max(-VEL_CAP, Math.min(VEL_CAP, mx / dt / CELL_W)), vy = Math.max(-VEL_CAP, Math.min(VEL_CAP, my / dt / CELL_H));
+        var steps = Math.max(1, Math.ceil(dist / 14));
+        for (var k = 1; k <= steps; k++) inject(lastPX + mx * k / steps, lastPY + my * k / steps, vx, vy, INK_AMOUNT, INK_RADIUS);
+        lastPX = pointerX; lastPY = pointerY;
+        fluidAlive = 4;
+      }
+      if (splash) {
+        for (var a = 0; a < 14; a++) {
+          var ang = a / 14 * 6.283, cs = Math.cos(ang), sn = Math.sin(ang);
+          inject(splash.x + cs * 26, splash.y + sn * 26, cs * 38, sn * 38, 0.5, 34);
+        }
+        splash = null;
+        fluidAlive = 4;
+      }
+
+      var out = ctx;
+      out.clearRect(0, 0, canvas.width, canvas.height);
+      if (fluidAlive <= 0) return false;
+
+      var n = cols * rows, tmp;
+      var vdamp = Math.exp(-VEL_DECAY * dt), ddamp = Math.exp(-DENSITY_DECAY * dt);
+      advect(fu0, fu, dt); advect(fv0, fv, dt);
+      tmp = fu; fu = fu0; fu0 = tmp; tmp = fv; fv = fv0; fv0 = tmp;
+      for (idx = 0; idx < n; idx++) { fu[idx] *= vdamp; fv[idx] *= vdamp; }
+      project();
+      advect(fd0, fd, dt);
+      tmp = fd; fd = fd0; fd0 = tmp;
+
+      var peak = 0;
+      for (j = 0; j < rows; j++) {
+        var row = j * cols;
+        for (i = 0; i < cols; i++) {
+          idx = row + i;
+          var dens = fd[idx] * ddamp - 0.004;
+          if (dens < 0) dens = 0;
+          fd[idx] = dens;
+          if (dens > peak) peak = dens;
+          if (dens < FLUID_FLOOR || hidden[idx]) continue;
+          var level = Math.min(LEVELS - 1, ((dens - FLUID_FLOOR) / FLUID_STEP) | 0);
+          out.drawImage(atlas, level * cellW, 0, cellW, cellH, i * cellW, j * cellH, cellW, cellH);
+        }
+      }
+      if (peak < FLUID_FLOOR * 0.6 && !pushTarget) fluidAlive--;
+      else if (fluidAlive < 2) fluidAlive = 2;
+      return true;
+    }
+
     function draw(t) {
-      if (waveMode) { drawWave(t); return; }
+      if (fluidMode) { drawFluid(t, 1 / FLUID_FPS); return; }
       var k, r, c, cl;
       for (cl = 0; cl < CLUSTERS; cl++) {
         var cx = width * (0.5 + 0.46 * Math.sin(t * DRIFT_FX[cl] + DRIFT_PX[cl]));
@@ -1060,9 +1130,21 @@
       }
     }
 
+    var lastNow = 0;
     function frame(now) {
       var started = performance.now();
       clock = now / 1000 + 6;
+      if (fluidMode) {
+        var fdt = lastNow ? Math.min((now - lastNow) / 1000, 0.05) : 1 / FLUID_FPS;
+        lastNow = now;
+        var live = drawFluid(clock, fdt);
+        var took = performance.now() - started;
+        cost += (took - cost) * 0.15;
+        var gap = live ? (engine.busy() ? 1000 / 20 : 1000 / FLUID_FPS) : 1000 / FLUID_IDLE;
+        if (live && performance.now() > adaptAfter && cost > 6) gap = Math.min(1000 / 15, gap * 1.4);
+        setTimeout(function () { requestAnimationFrame(frame); }, Math.max(0, gap - took));
+        return;
+      }
       draw(clock);
       var spent = performance.now() - started;
       cost += (spent - cost) * 0.15;
@@ -1072,7 +1154,7 @@
       } else {
         slowFrames = 0;
       }
-      var wait = engine.busy() ? Math.max(interval, 1000 / (waveMode ? WAVE_BUSY_FPS : FPS_BUSY)) : interval;
+      var wait = engine.busy() ? Math.max(interval, 1000 / FPS_BUSY) : interval;
       setTimeout(function () { requestAnimationFrame(frame); }, Math.max(0, wait - spent));
     }
 
@@ -1086,11 +1168,10 @@
       }, { passive: true });
       document.documentElement.addEventListener('pointerleave', function () { pushTarget = 0; });
       window.addEventListener('blur', function () { pushTarget = 0; });
-      if (waveMode) {
+      if (fluidMode) {
         window.addEventListener('pointerdown', function (e) {
           if (e.pointerType === 'touch') return;
-          if (clicks.length > 6) clicks.shift();
-          clicks.push({ x: e.clientX, y: e.clientY, t: clock });
+          splash = { x: e.clientX, y: e.clientY };
         }, { passive: true });
       }
     }
