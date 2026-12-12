@@ -425,9 +425,8 @@ function buildCap() {
   cap.width = Math.round(w * DPR); cap.height = Math.round(28 * DPR);
   const r = rng(99), n = Math.floor(w / 4);
   capT = [];                                                  // lumpy, but each step stays small, with rounded ends
-  for (let i = 0, h = 4; i < n; i++) {
-    h = Math.max(2, Math.min(6, h + [-2, -1, -1, 0, 0, 1, 1, 2][Math.floor(r() * 8)]));
-    if (h > 4 && r() < 0.35) h -= 1;
+  for (let i = 0, h = 2; i < n; i++) {
+    h = Math.max(1, Math.min(3, h + [-2, -1, -1, 0, 0, 1, 1, 2][Math.floor(r() * 8)]));
     capT.push(Math.min(h, i + 1, n - i));
   }
   drawCap();
